@@ -29,6 +29,15 @@ export function initCache() {
 	trackCache = new TrackCache();
 }
 
+export type AudioModality = 'gain'; // TODO: Add more modalities
+
+export const MAX_MODALITY_GRAPH_SAMPLES = 1000;
+
+export interface ModalityGraph {
+	points: Array<[number, number]>;
+	duration: number;
+}
+
 export class AudioPlayer {
 	private path: string;
 	private audioContext: AudioContext;
@@ -83,6 +92,36 @@ export class AudioPlayer {
 			this.stop();
 		} else {
 			this.play();
+		}
+	}
+
+	async generateModalityGraph(modality: AudioModality): Promise<ModalityGraph> {
+		if (!this.ready) {
+			await this.load();
+		} else {
+			await this.ready;
+		}
+
+		switch (modality) {
+			case 'gain': {
+				const buffer = trackCache!.get(this.path);
+				const data = buffer.getChannelData(0);
+				const graph: ModalityGraph = { points: [], duration: buffer.duration };
+				const step = Math.max(1, Math.floor(buffer.length / MAX_MODALITY_GRAPH_SAMPLES));
+				for (let i = 0; i < buffer.length; i += step) {
+					let max = 0;
+					for (let j = 0; j < step; j++) {
+						const sample = Math.abs(data[i + j]);
+						if (sample > max) {
+							max = sample;
+						}
+					}
+					graph.points.push([i / buffer.sampleRate, max]);
+				}
+				return graph;
+			}
+			default:
+				throw new Error(`Unknown modality: ${modality}`);
 		}
 	}
 }

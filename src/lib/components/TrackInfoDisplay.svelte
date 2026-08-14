@@ -3,7 +3,7 @@
 	import { AudioPlayer } from '$lib/audio.svelte';
 	import { onMount } from 'svelte';
 
-	let { track, onAdd }: { track: TrackInfo, onAdd: (trackInfo: TrackInfo) => void } = $props();
+	let { track, onAdd }: { track: TrackInfo; onAdd: (trackInfo: TrackInfo) => void } = $props();
 
 	let player: AudioPlayer | null = $state(null);
 
@@ -19,16 +19,16 @@
 	</div>
 	<div class="track-media">
 		<span class="track-bpm">{track.bpm} BPM</span>
-        <div class="track-actions">
-            {#if player}
-                {#if player.playing}
-                    <button onclick={() => player?.stop()}>Pause</button>
-                {:else}
-                    <button onclick={() => player?.play()}>Play</button>
-                {/if}
-            {/if}
-            <button onclick={() => onAdd(track)}>Add</button>
-        </div>
+		<div class="track-actions">
+			{#if player}
+				{#if player.playing}
+					<button onclick={() => player?.stop()}>Pause</button>
+				{:else}
+					<button onclick={() => player?.play()}>Play</button>
+				{/if}
+			{/if}
+			<button onclick={() => onAdd(track)}>Add</button>
+		</div>
 	</div>
 </div>
 

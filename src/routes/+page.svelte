@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { tracks } from '$lib/tracks';
-	import TrackInfo from '$lib/components/TrackInfo.svelte';
+	import { tracks, type TrackInfo } from '$lib/tracks';
+	import TrackInfoDisplay from '$lib/components/TrackInfoDisplay.svelte';
+	import Track from '$lib/components/Track.svelte';
 	import { initCache } from '$lib/audio.svelte';
 	import { onMount } from 'svelte';
 
@@ -8,21 +9,25 @@
 		initCache();
 	});
 
-    // By path
-    let chosenTracks: TrackInfo[] = $state([])
+	// By path
+	let selectedTracks: TrackInfo[] = $state([]);
 </script>
 
 <main class="main">
 	<section>
 		{#each tracks as track, i (i)}
-			<TrackInfo {track} onAdd={(trackInfo) => chosenTracks.push(trackInfo)} />
+			<TrackInfoDisplay {track} onAdd={(trackInfo) => selectedTracks.push(trackInfo)} />
 		{/each}
 	</section>
-    <section></section>
+	<section>
+		{#each selectedTracks as track, i (i)}
+			<Track {track} />
+		{/each}
+	</section>
 </main>
 
 <style>
-    .main {
-        display: flex;
-    }
+	.main {
+		display: flex;
+	}
 </style>
