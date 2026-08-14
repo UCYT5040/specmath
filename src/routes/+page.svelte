@@ -7,10 +7,22 @@
 	onMount(() => {
 		initCache();
 	});
+
+    // By path
+    let chosenTracks: TrackInfo[] = $state([])
 </script>
 
-<div>
-	{#each tracks as track, i (i)}
-		<TrackInfo {track} />
-	{/each}
-</div>
+<main class="main">
+	<section>
+		{#each tracks as track, i (i)}
+			<TrackInfo {track} onAdd={(trackInfo) => chosenTracks.push(trackInfo)} />
+		{/each}
+	</section>
+    <section></section>
+</main>
+
+<style>
+    .main {
+        display: flex;
+    }
+</style>
