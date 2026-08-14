@@ -1,9 +1,13 @@
 <script lang="ts">
 	import type { TrackInfo } from '$lib/tracks';
-	import { AudioPlayer, type ModalityGraph } from '$lib/audio.svelte';
+	import {
+		AudioPlayer,
+		compileExpression,
+		type ModalityGraph,
+		type ModalityProcessor
+	} from '$lib/audio.svelte';
 	import { onMount } from 'svelte';
 	import Graph from './Graph.svelte';
-	import { Parser } from 'expr-eval';
 
 	let { track }: { track: TrackInfo } = $props();
 
@@ -22,19 +26,22 @@
 
 	let functionExpression: string = $state('x');
 
-	async function setFunction(func: (x: number, t: number) => number) {
+	async function setFunction(processor: ModalityProcessor) {
 		if (player) {
-            player.resetCalculatedBuffer();
-			await player.applyModality('gain', func);
+			player.resetCalculatedBuffer();
+			await player.applyModality('gain', processor);
 			graph = await player.generateModalityGraph('gain');
 		}
 	}
 
 	function updateFunction() {
 		if (player) {
-			const expression = Parser.parse(functionExpression);
-			const func = expression.toJSFunction('x,t');
-			setFunction(func);
+			try {
+				const processor = compileExpression(functionExpression);
+				setFunction(processor);
+			} catch (err) {
+				console.error('Invalid expression:', err);
+			}
 		}
 	}
 </script>

@@ -1,17 +1,23 @@
+import { Parser } from 'expr-eval';
+
+let sharedAudioContext: AudioContext | undefined = undefined;
+
+export function getAudioContext(): AudioContext {
+	if (!sharedAudioContext) {
+		sharedAudioContext = new AudioContext();
+	}
+	return sharedAudioContext;
+}
+
 class TrackCache {
 	/** Maps path to audio buffer */
 	private cache: Record<string, AudioBuffer> = {};
-	private audioContext: AudioContext;
-
-	constructor() {
-		this.audioContext = new AudioContext();
-	}
 
 	async load(path: string) {
 		if (this.cache[path]) return;
 
 		const buffer = await fetch(path).then((res) => res.arrayBuffer());
-		this.cache[path] = await this.audioContext.decodeAudioData(buffer);
+		this.cache[path] = await getAudioContext().decodeAudioData(buffer);
 	}
 
 	get(path: string) {
@@ -38,9 +44,67 @@ export interface ModalityGraph {
 	duration: number;
 }
 
+export type BufferProcessor = (
+	input: Float32Array,
+	output: Float32Array,
+	sampleRate: number
+) => void;
+
+export type SampleProcessor = (x: number, t: number) => number;
+
+export type ModalityProcessor = BufferProcessor | SampleProcessor;
+
+/**
+ * Compiles a mathematical expression into a BufferProcessor.
+ */
+export function compileExpression(exprStr: string): BufferProcessor {
+	const parser = new Parser();
+	const parsed = parser.parse(exprStr);
+	const jsFunc = parsed.toJSFunction('x,t');
+
+	// Attempt inlined tight loop compilation
+	try {
+		const transformedExpr = exprStr.replace(/\^/g, '**');
+		const mathProps = Object.getOwnPropertyNames(Math);
+		const mathHeader = mathProps
+			.map((prop) => `const ${prop} = Math.${prop};`)
+			.join(' ');
+
+		const loopBody = `
+			${mathHeader}
+			const len = input.length;
+			const invSr = 1 / sampleRate;
+			for (let i = 0; i < len; i++) {
+				const x = input[i];
+				const t = i * invSr;
+				output[i] = ${transformedExpr};
+			}
+		`;
+
+		const compiled = new Function('input', 'output', 'sampleRate', loopBody) as BufferProcessor;
+
+		// Validation test with dummy data
+		const testIn = new Float32Array([0.5, -0.5]);
+		const testOut = new Float32Array(2);
+		compiled(testIn, testOut, 44100);
+		if (Number.isFinite(testOut[0])) {
+			return compiled;
+		}
+	} catch {
+		// Fallback to jsFunc loop if inlined compilation fails
+	}
+
+	return (input: Float32Array, output: Float32Array, sampleRate: number) => {
+		const len = input.length;
+		const invSr = 1 / sampleRate;
+		for (let i = 0; i < len; i++) {
+			output[i] = jsFunc(input[i], i * invSr);
+		}
+	};
+}
+
 export class AudioPlayer {
 	private path: string;
-	private audioContext: AudioContext;
 	private ready: Promise<void> | undefined = undefined;
 	private skipSilence: boolean;
 	public playing: boolean = $state(false);
@@ -49,7 +113,6 @@ export class AudioPlayer {
 
 	constructor(path: string, skipSilence: boolean = true) {
 		this.path = path;
-		this.audioContext = new AudioContext();
 		this.skipSilence = skipSilence;
 	}
 
@@ -60,6 +123,11 @@ export class AudioPlayer {
 	}
 
 	async play(useOriginal: boolean = false) {
+		const ctx = getAudioContext();
+		if (ctx.state === 'suspended') {
+			await ctx.resume();
+		}
+
 		if (!this.ready) {
 			await this.load();
 		} else {
@@ -79,7 +147,7 @@ export class AudioPlayer {
 			buffer = this.calculatedBuffer;
 		}
 
-		const source = this.audioContext.createBufferSource();
+		const source = ctx.createBufferSource();
 		source.buffer = buffer;
 
 		let startOffset = 0;
@@ -91,7 +159,7 @@ export class AudioPlayer {
 			}
 		}
 
-		source.connect(this.audioContext.destination);
+		source.connect(ctx.destination);
 		source.onended = () => {
 			if (this.currentSource === source) {
 				this.playing = false;
@@ -124,7 +192,7 @@ export class AudioPlayer {
 		this.calculatedBuffer = undefined;
 	}
 
-	async applyModality(modality: AudioModality, func: (x: number, t: number) => number) {
+	async applyModality(modality: AudioModality, processor: ModalityProcessor) {
 		if (!this.ready) {
 			await this.load();
 		} else {
@@ -132,20 +200,30 @@ export class AudioPlayer {
 		}
 
 		const buffer = trackCache!.get(this.path);
+		const ctx = getAudioContext();
 
 		switch (modality) {
 			case 'gain': {
-				const newBuffer = this.audioContext.createBuffer(
+				const newBuffer = ctx.createBuffer(
 					buffer.numberOfChannels,
 					buffer.length,
 					buffer.sampleRate
 				);
 
+				const isBufferProcessor = processor.length === 3;
+
 				for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
 					const data = buffer.getChannelData(channel);
 					const newData = newBuffer.getChannelData(channel);
-					for (let i = 0; i < data.length; i++) {
-						newData[i] = func(data[i], i / buffer.sampleRate);
+					if (isBufferProcessor) {
+						(processor as BufferProcessor)(data, newData, buffer.sampleRate);
+					} else {
+						const sampleFn = processor as SampleProcessor;
+						const len = data.length;
+						const invSr = 1 / buffer.sampleRate;
+						for (let i = 0; i < len; i++) {
+							newData[i] = sampleFn(data[i], i * invSr);
+						}
 					}
 				}
 				this.calculatedBuffer = newBuffer;
@@ -179,8 +257,9 @@ export class AudioPlayer {
 				const step = Math.max(1, Math.floor(buffer.length / MAX_MODALITY_GRAPH_SAMPLES));
 				for (let i = 0; i < buffer.length; i += step) {
 					let max = 0;
-					for (let j = 0; j < step && i + j < buffer.length; j++) {
-						const sample = Math.abs(data[i + j]);
+					const end = Math.min(i + step, buffer.length);
+					for (let j = i; j < end; j++) {
+						const sample = Math.abs(data[j]);
 						if (sample > max) {
 							max = sample;
 						}
