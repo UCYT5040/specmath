@@ -35,7 +35,15 @@ export function initCache() {
 	trackCache = new TrackCache();
 }
 
-export type AudioModality = 'gain'; // TODO: Add more modalities
+export const audioModalities = ['gain', 'pan', 'distortion'] as const;
+
+export type AudioModality = (typeof audioModalities)[number];
+
+export interface ModalityFunction {
+	modality: AudioModality;
+	expression: string;
+	enabled?: boolean;
+}
 
 export const MAX_MODALITY_GRAPH_SAMPLES = 1000;
 
@@ -52,8 +60,6 @@ export type BufferProcessor = (
 
 export type SampleProcessor = (x: number, t: number) => number;
 
-export type ModalityProcessor = BufferProcessor | SampleProcessor;
-
 /**
  * Compiles a mathematical expression into a BufferProcessor.
  */
@@ -66,9 +72,7 @@ export function compileExpression(exprStr: string): BufferProcessor {
 	try {
 		const transformedExpr = exprStr.replace(/\^/g, '**');
 		const mathProps = Object.getOwnPropertyNames(Math);
-		const mathHeader = mathProps
-			.map((prop) => `const ${prop} = Math.${prop};`)
-			.join(' ');
+		const mathHeader = mathProps.map((prop) => `const ${prop} = Math.${prop};`).join(' ');
 
 		const loopBody = `
 			${mathHeader}
@@ -113,7 +117,7 @@ export function compileSampleFunction(exprStr: string): SampleProcessor {
 }
 
 /**
- * Applies a modality to the saved original graph (without having to recompute audio)
+ * Applies a single modality function to a graph.
  */
 export function applyModalityToGraph(
 	originalGraph: ModalityGraph,
@@ -131,8 +135,61 @@ export function applyModalityToGraph(
 			};
 		}
 		default:
-			throw new Error(`Unknown modality: ${modality}`);
+			throw new Error(`Modality graph transformation not supported for: ${modality}`);
 	}
+}
+
+/**
+ * Applies a pipeline of modality functions sequentially to an original graph for a specific target modality.
+ */
+export function applyPipelineToGraph(
+	originalGraph: ModalityGraph,
+	pipeline: ModalityFunction[],
+	targetModality: AudioModality = 'gain'
+): ModalityGraph {
+	let currentGraph: ModalityGraph = {
+		duration: originalGraph.duration,
+		points: originalGraph.points.map(([t, x]) => [t, x])
+	};
+
+	for (const step of pipeline) {
+		if (step.enabled === false || !step.expression.trim()) continue;
+		if (step.modality !== targetModality) continue;
+		try {
+			const fn = compileSampleFunction(step.expression);
+			currentGraph = applyModalityToGraph(currentGraph, step.modality, fn);
+		} catch (err) {
+			console.error(`Error applying function "${step.expression}" to graph:`, err);
+		}
+	}
+
+	return currentGraph;
+}
+
+/**
+ * Generates peak envelope graph from an AudioBuffer.
+ */
+export function generateGraphFromBuffer(
+	buffer: AudioBuffer,
+	maxSamples = MAX_MODALITY_GRAPH_SAMPLES
+): ModalityGraph {
+	const data = buffer.getChannelData(0);
+	const duration = buffer.duration;
+	const graph: ModalityGraph = { points: [], duration: duration };
+	const step = Math.max(1, Math.floor(buffer.length / maxSamples));
+
+	for (let i = 0; i < buffer.length; i += step) {
+		let max = 0;
+		const end = Math.min(i + step, buffer.length);
+		for (let j = i; j < end; j++) {
+			const sample = Math.abs(data[j]);
+			if (sample > max) {
+				max = sample;
+			}
+		}
+		graph.points.push([i / buffer.sampleRate, max]);
+	}
+	return graph;
 }
 
 export class AudioPlayer {
@@ -143,8 +200,7 @@ export class AudioPlayer {
 	private calculatedBuffer: AudioBuffer | undefined = undefined;
 	private currentSource: AudioBufferSourceNode | null = null;
 	private baseGraphs: Partial<Record<AudioModality, ModalityGraph>> = {};
-	private currentModality: AudioModality | null = null;
-	private currentProcessor: ModalityProcessor | null = null;
+	private pipeline: ModalityFunction[] = [];
 	private isDirty: boolean = false;
 
 	constructor(path: string, skipSilence: boolean = true) {
@@ -158,9 +214,8 @@ export class AudioPlayer {
 		return this.ready;
 	}
 
-	setModality(modality: AudioModality, processor: ModalityProcessor) {
-		this.currentModality = modality;
-		this.currentProcessor = processor;
+	setPipeline(pipeline: ModalityFunction[]) {
+		this.pipeline = pipeline.map((item) => ({ ...item }));
 		this.isDirty = true;
 		this.calculatedBuffer = undefined;
 	}
@@ -177,8 +232,8 @@ export class AudioPlayer {
 			await this.ready;
 		}
 
-		if (!useOriginal && this.isDirty && this.currentModality && this.currentProcessor) {
-			await this.applyModality(this.currentModality, this.currentProcessor);
+		if (!useOriginal && (this.isDirty || !this.calculatedBuffer) && this.pipeline.length > 0) {
+			await this.applyPipeline();
 		}
 
 		if (this.currentSource) {
@@ -238,54 +293,110 @@ export class AudioPlayer {
 	resetCalculatedBuffer() {
 		this.calculatedBuffer = undefined;
 		this.isDirty = false;
-		this.currentModality = null;
-		this.currentProcessor = null;
+		this.pipeline = [];
 	}
 
-	async applyModality(modality: AudioModality, processor: ModalityProcessor) {
+	async applyPipeline(pipeline?: ModalityFunction[]): Promise<AudioBuffer> {
+		if (pipeline) {
+			this.pipeline = pipeline.map((item) => ({ ...item }));
+		}
+
 		if (!this.ready) {
 			await this.load();
 		} else {
 			await this.ready;
 		}
 
-		const buffer = trackCache!.get(this.path);
+		const originalBuffer = trackCache!.get(this.path);
 		const ctx = getAudioContext();
 
-		switch (modality) {
+		let currentBuffer = originalBuffer;
+		const activeSteps = this.pipeline.filter(
+			(step) => step.enabled !== false && step.expression.trim().length > 0
+		);
+
+		for (const step of activeSteps) {
+			currentBuffer = this.processBufferStep(ctx, currentBuffer, step);
+		}
+
+		this.calculatedBuffer = currentBuffer;
+		this.isDirty = false;
+		return this.calculatedBuffer;
+	}
+
+	private processBufferStep(
+		ctx: AudioContext,
+		inBuffer: AudioBuffer,
+		step: ModalityFunction
+	): AudioBuffer {
+		const sampleRate = inBuffer.sampleRate;
+		const len = inBuffer.length;
+		const invSr = 1 / sampleRate;
+
+		switch (step.modality) {
 			case 'gain': {
-				const newBuffer = ctx.createBuffer(
-					buffer.numberOfChannels,
-					buffer.length,
-					buffer.sampleRate
-				);
+				const processor = compileExpression(step.expression);
+				const outBuffer = ctx.createBuffer(inBuffer.numberOfChannels, len, sampleRate);
 
-				const isBufferProcessor = processor.length === 3;
+				for (let ch = 0; ch < inBuffer.numberOfChannels; ch++) {
+					const inData = inBuffer.getChannelData(ch);
+					const outData = outBuffer.getChannelData(ch);
+					processor(inData, outData, sampleRate);
+				}
+				return outBuffer;
+			}
 
-				for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-					const data = buffer.getChannelData(channel);
-					const newData = newBuffer.getChannelData(channel);
-					if (isBufferProcessor) {
-						(processor as BufferProcessor)(data, newData, buffer.sampleRate);
-					} else {
-						const sampleFn = processor as SampleProcessor;
-						const len = data.length;
-						const invSr = 1 / buffer.sampleRate;
-						for (let i = 0; i < len; i++) {
-							newData[i] = sampleFn(data[i], i * invSr);
-						}
+			case 'distortion': {
+				const sampleFn = compileSampleFunction(step.expression);
+				const outBuffer = ctx.createBuffer(inBuffer.numberOfChannels, len, sampleRate);
+
+				for (let ch = 0; ch < inBuffer.numberOfChannels; ch++) {
+					const inData = inBuffer.getChannelData(ch);
+					const outData = outBuffer.getChannelData(ch);
+					for (let i = 0; i < len; i++) {
+						const y = sampleFn(inData[i], i * invSr);
+						outData[i] = Number.isFinite(y) ? Math.tanh(y) : inData[i];
 					}
 				}
-				this.calculatedBuffer = newBuffer;
-				this.isDirty = false;
-				break;
+				return outBuffer;
 			}
+
+			case 'pan': {
+				const sampleFn = compileSampleFunction(step.expression);
+				// Always produce a 2-channel stereo buffer
+				const outBuffer = ctx.createBuffer(2, len, sampleRate);
+				const outL = outBuffer.getChannelData(0);
+				const outR = outBuffer.getChannelData(1);
+
+				const isStereo = inBuffer.numberOfChannels >= 2;
+				const inL = inBuffer.getChannelData(0);
+				const inR = isStereo ? inBuffer.getChannelData(1) : inL;
+
+				for (let i = 0; i < len; i++) {
+					const t = i * invSr;
+					const xMono = isStereo ? 0.5 * (inL[i] + inR[i]) : inL[i];
+					const pRaw = sampleFn(xMono, t);
+					const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
+
+					const angle = ((p + 1) * Math.PI) / 4;
+					const gainL = Math.cos(angle);
+					const gainR = Math.sin(angle);
+
+					outL[i] = inL[i] * gainL;
+					outR[i] = inR[i] * gainR;
+				}
+				return outBuffer;
+			}
+
 			default:
-				throw new Error(`Unknown modality: ${modality}`);
+				throw new Error(`Unknown modality: ${step.modality}`);
 		}
 	}
 
-	async generateModalityGraph(modality: AudioModality, useOriginal: boolean = false): Promise<ModalityGraph> {
+	async generateModalityGraph(
+		modality: AudioModality = 'gain',
+		useOriginal: boolean = false
+	): Promise<ModalityGraph> {
 		if (useOriginal && this.baseGraphs[modality]) {
 			return this.baseGraphs[modality]!;
 		}
@@ -303,31 +414,10 @@ export class AudioPlayer {
 			buffer = this.calculatedBuffer;
 		}
 
-		const data = buffer.getChannelData(0);
-		const duration = buffer.duration;
-
-		switch (modality) {
-			case 'gain': {
-				const graph: ModalityGraph = { points: [], duration: duration };
-				const step = Math.max(1, Math.floor(buffer.length / MAX_MODALITY_GRAPH_SAMPLES));
-				for (let i = 0; i < buffer.length; i += step) {
-					let max = 0;
-					const end = Math.min(i + step, buffer.length);
-					for (let j = i; j < end; j++) {
-						const sample = Math.abs(data[j]);
-						if (sample > max) {
-							max = sample;
-						}
-					}
-					graph.points.push([i / buffer.sampleRate, max]);
-				}
-				if (useOriginal || !this.calculatedBuffer) {
-					this.baseGraphs[modality] = graph;
-				}
-				return graph;
-			}
-			default:
-				throw new Error(`Unknown modality: ${modality}`);
+		const graph = generateGraphFromBuffer(buffer);
+		if (useOriginal || !this.calculatedBuffer) {
+			this.baseGraphs[modality] = graph;
 		}
+		return graph;
 	}
 }
