@@ -103,6 +103,38 @@ export function compileExpression(exprStr: string): BufferProcessor {
 	};
 }
 
+/**
+ * Compiles a mathematical expression into a SampleProcessor (x: number, t: number) => number.
+ */
+export function compileSampleFunction(exprStr: string): SampleProcessor {
+	const parser = new Parser();
+	const parsed = parser.parse(exprStr);
+	return parsed.toJSFunction('x,t') as SampleProcessor;
+}
+
+/**
+ * Applies a modality to the saved original graph (without having to recompute audio)
+ */
+export function applyModalityToGraph(
+	originalGraph: ModalityGraph,
+	modality: AudioModality,
+	fn: SampleProcessor
+): ModalityGraph {
+	switch (modality) {
+		case 'gain': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const y = fn(x, t);
+					return [t, Number.isFinite(y) ? Math.abs(y) : 0];
+				})
+			};
+		}
+		default:
+			throw new Error(`Unknown modality: ${modality}`);
+	}
+}
+
 export class AudioPlayer {
 	private path: string;
 	private ready: Promise<void> | undefined = undefined;
@@ -110,6 +142,10 @@ export class AudioPlayer {
 	public playing: boolean = $state(false);
 	private calculatedBuffer: AudioBuffer | undefined = undefined;
 	private currentSource: AudioBufferSourceNode | null = null;
+	private baseGraphs: Partial<Record<AudioModality, ModalityGraph>> = {};
+	private currentModality: AudioModality | null = null;
+	private currentProcessor: ModalityProcessor | null = null;
+	private isDirty: boolean = false;
 
 	constructor(path: string, skipSilence: boolean = true) {
 		this.path = path;
@@ -122,6 +158,13 @@ export class AudioPlayer {
 		return this.ready;
 	}
 
+	setModality(modality: AudioModality, processor: ModalityProcessor) {
+		this.currentModality = modality;
+		this.currentProcessor = processor;
+		this.isDirty = true;
+		this.calculatedBuffer = undefined;
+	}
+
 	async play(useOriginal: boolean = false) {
 		const ctx = getAudioContext();
 		if (ctx.state === 'suspended') {
@@ -132,6 +175,10 @@ export class AudioPlayer {
 			await this.load();
 		} else {
 			await this.ready;
+		}
+
+		if (!useOriginal && this.isDirty && this.currentModality && this.currentProcessor) {
+			await this.applyModality(this.currentModality, this.currentProcessor);
 		}
 
 		if (this.currentSource) {
@@ -190,6 +237,9 @@ export class AudioPlayer {
 
 	resetCalculatedBuffer() {
 		this.calculatedBuffer = undefined;
+		this.isDirty = false;
+		this.currentModality = null;
+		this.currentProcessor = null;
 	}
 
 	async applyModality(modality: AudioModality, processor: ModalityProcessor) {
@@ -227,6 +277,7 @@ export class AudioPlayer {
 					}
 				}
 				this.calculatedBuffer = newBuffer;
+				this.isDirty = false;
 				break;
 			}
 			default:
@@ -235,6 +286,10 @@ export class AudioPlayer {
 	}
 
 	async generateModalityGraph(modality: AudioModality, useOriginal: boolean = false): Promise<ModalityGraph> {
+		if (useOriginal && this.baseGraphs[modality]) {
+			return this.baseGraphs[modality]!;
+		}
+
 		if (!this.ready) {
 			await this.load();
 		} else {
@@ -265,6 +320,9 @@ export class AudioPlayer {
 						}
 					}
 					graph.points.push([i / buffer.sampleRate, max]);
+				}
+				if (useOriginal || !this.calculatedBuffer) {
+					this.baseGraphs[modality] = graph;
 				}
 				return graph;
 			}

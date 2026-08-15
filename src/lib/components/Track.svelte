@@ -3,8 +3,9 @@
 	import {
 		AudioPlayer,
 		compileExpression,
-		type ModalityGraph,
-		type ModalityProcessor
+		compileSampleFunction,
+		applyModalityToGraph,
+		type ModalityGraph
 	} from '$lib/audio.svelte';
 	import { onMount } from 'svelte';
 	import Graph from './Graph.svelte';
@@ -12,33 +13,29 @@
 	let { track }: { track: TrackInfo } = $props();
 
 	let player: AudioPlayer | null = $state(null);
+	let originalGraph: ModalityGraph | null = $state(null);
+	let graph: ModalityGraph | null = $state(null);
+
+	let functionExpression: string = $state('x');
 
 	onMount(() => {
 		player = new AudioPlayer(track.path);
 		(async () => {
 			if (player) {
-				graph = await player.generateModalityGraph('gain');
+				originalGraph = await player.generateModalityGraph('gain', true);
+				graph = originalGraph;
 			}
 		})();
 	});
 
-	let graph: ModalityGraph | null = $state(null);
-
-	let functionExpression: string = $state('x');
-
-	async function setFunction(processor: ModalityProcessor) {
-		if (player) {
-			player.resetCalculatedBuffer();
-			await player.applyModality('gain', processor);
-			graph = await player.generateModalityGraph('gain');
-		}
-	}
-
 	function updateFunction() {
-		if (player) {
+		if (player && originalGraph) {
 			try {
-				const processor = compileExpression(functionExpression);
-				setFunction(processor);
+				const sampleFn = compileSampleFunction(functionExpression);
+				graph = applyModalityToGraph(originalGraph, 'gain', sampleFn);
+
+				const bufferProcessor = compileExpression(functionExpression);
+				player.setModality('gain', bufferProcessor);
 			} catch (err) {
 				console.error('Invalid expression:', err);
 			}
@@ -52,4 +49,5 @@
 
 <div><span>f(x,t)=</span><input type="text" bind:value={functionExpression} /></div>
 <button onclick={updateFunction}>Update</button>
+<button onclick={() => player?.play()}>Play</button>
 
