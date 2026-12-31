@@ -1,6 +1,14 @@
 import { Parser } from 'expr-eval';
 
-export const audioModalities = ['gain', 'pan', 'distortion'] as const;
+export const audioModalities = [
+	'gain',
+	'pan',
+	'distortion',
+	'hardclip',
+	'wavefold',
+	'bitcrush',
+	'width'
+] as const;
 
 export type AudioModality = (typeof audioModalities)[number];
 
@@ -69,6 +77,44 @@ export function matchingPrefix(
 		matched++;
 	}
 	return matched;
+}
+
+/** Clip `sample` to ± the absolute threshold. A non-finite threshold keeps the sample. */
+export function hardClipSample(sample: number, threshold: number): number {
+	if (!Number.isFinite(threshold)) return sample;
+	const limit = Math.abs(threshold);
+	if (sample > limit) return limit;
+	if (sample < -limit) return -limit;
+	return sample;
+}
+
+/** Fold `sample * drive` into -1..1. Drive 1 leaves a normal sample unchanged. */
+export function wavefoldSample(sample: number, drive: number): number {
+	if (!Number.isFinite(drive)) return sample;
+	const y = sample * drive;
+	if (!Number.isFinite(y)) return sample;
+	let period = (y + 1) % 4;
+	if (period < 0) period += 4;
+	return period < 2 ? period - 1 : 3 - period;
+}
+
+/** Quantize to a grid of size |step|. A zero or non-finite step keeps the sample. */
+export function bitcrushSample(sample: number, step: number): number {
+	if (!Number.isFinite(step)) return sample;
+	const size = Math.abs(step);
+	if (size === 0) return sample;
+	return Math.round(sample / size) * size;
+}
+
+/**
+ * Mid/side width. 0 is mono, 1 is unchanged, above 1 is wider, and negative flips the sides.
+ * A non-finite width keeps the stereo image.
+ */
+export function applyWidth(left: number, right: number, width: number): [number, number] {
+	const amount = Number.isFinite(width) ? width : 1;
+	const mid = 0.5 * (left + right);
+	const side = 0.5 * (left - right) * amount;
+	return [mid + side, mid - side];
 }
 
 export function compileSampleFunction(exprStr: string): SampleProcessor {
@@ -232,6 +278,143 @@ function compilePan(expression: string, bpm: number): ChannelStep {
 	};
 }
 
+function perChannelBody(beatRate: string, assignment: string): string {
+	return `
+		${MATH_HEADER}
+		const len = inputs[0].length;
+		const invSr = 1 / sampleRate;
+		for (let ch = 0; ch < inputs.length; ch++) {
+			const input = inputs[ch];
+			const output = outputs[ch];
+			for (let i = 0; i < len; i++) {
+				const x = input[i];
+				const t = (startSample + i) * invSr;
+				const b = t * ${beatRate};
+				output[i] = ${assignment};
+			}
+		}
+	`;
+}
+
+function compilePerChannel(
+	expression: string,
+	bpm: number,
+	assignment: (expr: string) => string,
+	apply: (sample: number, value: number) => number
+): ChannelStep {
+	const expr = jsExpr(expression);
+	const inlined = tryInline(perChannelBody(beatRateLiteral(bpm), assignment(expr)), 1);
+	if (inlined) return inlined;
+
+	const fn = compileSampleFunction(expression);
+	const rate = beatAt(1, bpm);
+	return (inputs, outputs, sampleRate, startSample) => {
+		const len = inputs[0].length;
+		const invSr = 1 / sampleRate;
+		for (let ch = 0; ch < inputs.length; ch++) {
+			const input = inputs[ch];
+			const output = outputs[ch];
+			for (let i = 0; i < len; i++) {
+				const t = (startSample + i) * invSr;
+				output[i] = apply(input[i], fn(input[i], t, t * rate));
+			}
+		}
+	};
+}
+
+function hardClipInline(expr: string): string {
+	return `(() => {
+		const threshold = (${expr});
+		if (!Number.isFinite(threshold)) return x;
+		const limit = Math.abs(threshold);
+		if (x > limit) return limit;
+		if (x < -limit) return -limit;
+		return x;
+	})()`;
+}
+
+function wavefoldInline(expr: string): string {
+	return `(() => {
+		const drive = (${expr});
+		if (!Number.isFinite(drive)) return x;
+		const y = x * drive;
+		if (!Number.isFinite(y)) return x;
+		let period = (y + 1) % 4;
+		if (period < 0) period += 4;
+		return period < 2 ? period - 1 : 3 - period;
+	})()`;
+}
+
+function bitcrushInline(expr: string): string {
+	return `(() => {
+		const step = (${expr});
+		if (!Number.isFinite(step)) return x;
+		const size = Math.abs(step);
+		if (size === 0) return x;
+		return Math.round(x / size) * size;
+	})()`;
+}
+
+function compileHardClip(expression: string, bpm: number): ChannelStep {
+	return compilePerChannel(expression, bpm, hardClipInline, hardClipSample);
+}
+
+function compileWavefold(expression: string, bpm: number): ChannelStep {
+	return compilePerChannel(expression, bpm, wavefoldInline, wavefoldSample);
+}
+
+function compileBitcrush(expression: string, bpm: number): ChannelStep {
+	return compilePerChannel(expression, bpm, bitcrushInline, bitcrushSample);
+}
+
+function compileWidth(expression: string, bpm: number): ChannelStep {
+	const expr = jsExpr(expression);
+	const beatRate = beatRateLiteral(bpm);
+	const inlined = tryInline(
+		`
+			${MATH_HEADER}
+			const len = inputs[0].length;
+			const invSr = 1 / sampleRate;
+			const left = inputs[0];
+			const right = inputs.length > 1 ? inputs[1] : left;
+			const outL = outputs[0];
+			const outR = outputs[1];
+			const stereo = inputs.length > 1;
+			for (let i = 0; i < len; i++) {
+				const t = (startSample + i) * invSr;
+				const b = t * ${beatRate};
+				const x = stereo ? 0.5 * (left[i] + right[i]) : left[i];
+				const width = (${expr});
+				const amount = Number.isFinite(width) ? width : 1;
+				const mid = 0.5 * (left[i] + right[i]);
+				const side = 0.5 * (left[i] - right[i]) * amount;
+				outL[i] = mid + side;
+				outR[i] = mid - side;
+			}
+		`,
+		2
+	);
+	if (inlined) return inlined;
+
+	const fn = compileSampleFunction(expression);
+	const rate = beatAt(1, bpm);
+	return (inputs, outputs, sampleRate, startSample) => {
+		const len = inputs[0].length;
+		const invSr = 1 / sampleRate;
+		const left = inputs[0];
+		const right = inputs.length > 1 ? inputs[1] : left;
+		const outL = outputs[0];
+		const outR = outputs[1];
+		for (let i = 0; i < len; i++) {
+			const t = (startSample + i) * invSr;
+			const x = inputs.length > 1 ? 0.5 * (left[i] + right[i]) : left[i];
+			const [nextL, nextR] = applyWidth(left[i], right[i], fn(x, t, t * rate));
+			outL[i] = nextL;
+			outR[i] = nextR;
+		}
+	};
+}
+
 export function compilePipeline(steps: ModalityFunction[], bpm = 0): CompiledStep[] {
 	return steps.map((step) => {
 		switch (step.modality) {
@@ -241,6 +424,14 @@ export function compilePipeline(steps: ModalityFunction[], bpm = 0): CompiledSte
 				return { run: compileDistortion(step.expression, bpm), outputChannels: (count) => count };
 			case 'pan':
 				return { run: compilePan(step.expression, bpm), outputChannels: () => 2 };
+			case 'hardclip':
+				return { run: compileHardClip(step.expression, bpm), outputChannels: (count) => count };
+			case 'wavefold':
+				return { run: compileWavefold(step.expression, bpm), outputChannels: (count) => count };
+			case 'bitcrush':
+				return { run: compileBitcrush(step.expression, bpm), outputChannels: (count) => count };
+			case 'width':
+				return { run: compileWidth(step.expression, bpm), outputChannels: () => 2 };
 			default:
 				throw new Error(`Unknown modality: ${step.modality}`);
 		}

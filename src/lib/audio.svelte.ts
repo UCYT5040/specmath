@@ -3,7 +3,10 @@ import {
 	activeSteps,
 	audioModalities,
 	beatAt,
+	bitcrushSample,
 	compileSampleFunction,
+	hardClipSample,
+	wavefoldSample,
 	firstAudibleSample,
 	matchingPrefix,
 	stepSignature,
@@ -99,6 +102,42 @@ export function applyModalityToGraph(
 					const pRaw = fn(x, t, beatAt(t, bpm));
 					const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
 					return [t, p];
+				})
+			};
+		}
+		case 'hardclip': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const y = hardClipSample(x, fn(x, t, beatAt(t, bpm)));
+					return [t, Number.isFinite(y) ? y : 0];
+				})
+			};
+		}
+		case 'wavefold': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const y = wavefoldSample(x, fn(x, t, beatAt(t, bpm)));
+					return [t, Number.isFinite(y) ? y : 0];
+				})
+			};
+		}
+		case 'bitcrush': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const y = bitcrushSample(x, fn(x, t, beatAt(t, bpm)));
+					return [t, Number.isFinite(y) ? Math.abs(y) : 0];
+				})
+			};
+		}
+		case 'width': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const wRaw = fn(x, t, beatAt(t, bpm));
+					return [t, Number.isFinite(wRaw) ? wRaw : 1];
 				})
 			};
 		}

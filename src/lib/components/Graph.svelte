@@ -17,7 +17,11 @@
 	const MODALITY_COLORS: Record<AudioModality, string> = {
 		gain: '#ff0000',
 		pan: '#00ff00',
-		distortion: '#0000ff'
+		distortion: '#0000ff',
+		hardclip: '#ff8800',
+		wavefold: '#cc00cc',
+		bitcrush: '#00cccc',
+		width: '#cc9900'
 	};
 
 	const width = $derived(graph.duration * WIDTH_MULTIPLIER);
@@ -76,9 +80,14 @@
 		{ minZoom: 64, lines: 256 }
 	];
 
-	// Pan and distortion are bipolar (-1..1). The canvas zoom math is unipolar, so map
-	// those values into 0..1 before drawing. Gain stays an absolute envelope.
-	const bipolar = $derived(modality === 'pan' || modality === 'distortion');
+	// These draw a signed value around 0. The canvas zoom math is unipolar, so map
+	// that value into 0..1 before drawing. Level graphs stay absolute envelopes.
+	const bipolar = $derived(
+		modality === 'pan' ||
+			modality === 'distortion' ||
+			modality === 'wavefold' ||
+			modality === 'width'
+	);
 
 	const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
@@ -152,7 +161,7 @@
 			ctx.stroke();
 		}
 
-		ctx.font = '10px sans-serif';
+		ctx.font = '10px "Noto Serif", "Liberation Serif", Georgia, serif';
 		ctx.fillStyle = '#666';
 		ctx.textBaseline = 'bottom';
 		for (let k = startK; k <= endK; k++) {
@@ -196,7 +205,7 @@
 		}
 		ctx.restore();
 
-		ctx.font = '10px sans-serif';
+		ctx.font = '10px "Noto Serif", "Liberation Serif", Georgia, serif';
 		ctx.fillStyle = '#666';
 		ctx.textBaseline = 'top';
 		let labelRight = -Infinity;

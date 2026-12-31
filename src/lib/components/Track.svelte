@@ -25,9 +25,7 @@
 
 	let player: AudioPlayer | null = $state(null);
 	let originalGraph: ModalityGraph | null = $state(null);
-	let gainGraph: ModalityGraph | null = $state(null);
-	let panGraph: ModalityGraph | null = $state(null);
-	let distortionGraph: ModalityGraph | null = $state(null);
+	let graphs = $state<Partial<Record<AudioModality, ModalityGraph>>>({});
 	let errorMessage: string | null = $state(null);
 
 	// Copy once. Later edits belong to this track, and a new example remounts it.
@@ -38,6 +36,13 @@
 
 	let funcs: ModalityFunction[] = $state(startingFuncs());
 	let playhead: number | null = $state(null);
+
+	const visibleGraphs = $derived(
+		audioModalities.flatMap((modality) => {
+			const graph = graphs[modality];
+			return graph ? [{ modality, graph }] : [];
+		})
+	);
 
 	$effect(() => {
 		const active = player;
@@ -105,18 +110,17 @@
 
 	function refreshGraphs() {
 		if (!originalGraph) {
-			gainGraph = null;
-			panGraph = null;
-			distortionGraph = null;
+			graphs = {};
 			return;
 		}
-		gainGraph = applyPipelineToGraph(originalGraph, funcs, 'gain', track.bpm);
-		panGraph = pipelineHas('pan')
-			? applyPipelineToGraph(originalGraph, funcs, 'pan', track.bpm)
-			: null;
-		distortionGraph = pipelineHas('distortion')
-			? applyPipelineToGraph(originalGraph, funcs, 'distortion', track.bpm)
-			: null;
+		const next: Partial<Record<AudioModality, ModalityGraph>> = {
+			gain: applyPipelineToGraph(originalGraph, funcs, 'gain', track.bpm)
+		};
+		for (const modality of audioModalities) {
+			if (modality === 'gain' || !pipelineHas(modality)) continue;
+			next[modality] = applyPipelineToGraph(originalGraph, funcs, modality, track.bpm);
+		}
+		graphs = next;
 	}
 
 	function updateFunctions() {
@@ -139,21 +143,11 @@
 
 <div>
 	<div>{track.type} {track.song}</div>
-	{#if gainGraph}
+	{#each visibleGraphs as item (item.modality)}
 		<div class="graph-wrapper">
-			<Graph graph={gainGraph} modality="gain" {playhead} />
+			<Graph graph={item.graph} modality={item.modality} {playhead} />
 		</div>
-	{/if}
-	{#if panGraph}
-		<div class="graph-wrapper">
-			<Graph graph={panGraph} modality="pan" {playhead} />
-		</div>
-	{/if}
-	{#if distortionGraph}
-		<div class="graph-wrapper">
-			<Graph graph={distortionGraph} modality="distortion" {playhead} />
-		</div>
-	{/if}
+	{/each}
 
 	<div>
 		<div>
