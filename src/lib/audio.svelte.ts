@@ -1,3 +1,4 @@
+import { resolveStemUrl } from './stem-url';
 import { beginRender, cancelRender } from './audio-render';
 import {
 	activeSteps,
@@ -40,7 +41,11 @@ class TrackCache {
 	async load(path: string) {
 		if (this.cache[path]) return;
 
-		const buffer = await fetch(path).then((res) => res.arrayBuffer());
+		const res = await fetch(resolveStemUrl(path));
+		if (!res.ok) {
+			throw new Error(`Failed to fetch track "${path}": ${res.status} ${res.statusText}`);
+		}
+		const buffer = await res.arrayBuffer();
 		this.cache[path] = await getAudioContext().decodeAudioData(buffer);
 	}
 
