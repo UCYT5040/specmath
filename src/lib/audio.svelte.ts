@@ -171,6 +171,12 @@ function copyChannels(buffer: AudioBuffer): Float32Array[] {
 	});
 }
 
+interface ScheduledSpan {
+	fileStart: number;
+	contextStart: number;
+	duration: number;
+}
+
 function audioBufferFromChannels(
 	ctx: AudioContext,
 	channels: Float32Array[],
@@ -193,6 +199,7 @@ export class AudioPlayer {
 	public playing: boolean = $state(false);
 	private calculatedBuffer: AudioBuffer | undefined = undefined;
 	private sources: AudioBufferSourceNode[] = [];
+	private scheduledSpans: ScheduledSpan[] = [];
 	private baseGraphs: Partial<Record<AudioModality, ModalityGraph>> = {};
 	private pipeline: ModalityFunction[] = [];
 	private isDirty: boolean = false;
@@ -264,9 +271,9 @@ export class AudioPlayer {
 		this.renderFinished = false;
 		const playedKey = pipelineKey(steps);
 		this.jobId = beginRender(input, this.sampleRate, remaining, {
-			onChunk: (channels) => {
+			onChunk: (channels, start) => {
 				if (generation !== this.playGeneration) return;
-				this.scheduleChunk(channels, generation);
+				this.scheduleChunk(channels, start, generation);
 			},
 			onDone: (intermediates) => {
 				if (generation !== this.playGeneration) return;
@@ -352,10 +359,28 @@ export class AudioPlayer {
 			const sample = firstAudibleSample(channels);
 			if (sample > 0) offset = sample / buffer.sampleRate;
 		}
-		this.startSource(source, generation, 0, offset);
+		this.startSource(source, generation, 0, offset, offset);
 	}
 
-	private scheduleChunk(channels: Float32Array[], generation: number) {
+	/** Seconds into the file currently coming out of the speakers. */
+	playbackTime(): number | null {
+		if (!this.playing || this.scheduledSpans.length === 0) return null;
+		const now = getAudioContext().currentTime;
+		let previous: ScheduledSpan | undefined;
+		for (const span of this.scheduledSpans) {
+			if (now < span.contextStart) {
+				return previous ? previous.fileStart + previous.duration : span.fileStart;
+			}
+			if (now < span.contextStart + span.duration) {
+				return span.fileStart + (now - span.contextStart);
+			}
+			previous = span;
+		}
+		const last = this.scheduledSpans[this.scheduledSpans.length - 1];
+		return last.fileStart + last.duration;
+	}
+
+	private scheduleChunk(channels: Float32Array[], startSample: number, generation: number) {
 		let from = 0;
 		if (this.skipSilence && !this.heardAudio) {
 			from = firstAudibleSample(channels);
@@ -365,14 +390,16 @@ export class AudioPlayer {
 		const buffer = audioBufferFromChannels(getAudioContext(), channels, this.sampleRate, from);
 		const source = getAudioContext().createBufferSource();
 		source.buffer = buffer;
-		this.startSource(source, generation, getAudioContext().currentTime + 0.05);
+		const fileStart = (startSample + from) / this.sampleRate;
+		this.startSource(source, generation, getAudioContext().currentTime + 0.05, fileStart, 0);
 	}
 
 	private startSource(
 		source: AudioBufferSourceNode,
 		generation: number,
 		earliestTime: number,
-		offset = 0
+		fileStart = 0,
+		bufferOffset = 0
 	) {
 		const ctx = getAudioContext();
 		source.connect(ctx.destination);
@@ -383,8 +410,10 @@ export class AudioPlayer {
 			this.ended++;
 			this.finishIfIdle();
 		};
-		source.start(startAt, offset);
-		this.nextStart = startAt + (source.buffer?.duration ?? 0) - offset;
+		const duration = Math.max(0, (source.buffer?.duration ?? 0) - bufferOffset);
+		source.start(startAt, bufferOffset);
+		this.nextStart = startAt + duration;
+		this.scheduledSpans.push({ fileStart, contextStart: startAt, duration });
 		this.sources.push(source);
 		this.scheduled++;
 		this.playing = true;
@@ -412,6 +441,7 @@ export class AudioPlayer {
 			source.disconnect();
 		}
 		this.sources = [];
+		this.scheduledSpans = [];
 		this.nextStart = null;
 		this.playing = false;
 	}

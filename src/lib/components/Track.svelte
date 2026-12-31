@@ -21,6 +21,22 @@
 	let errorMessage: string | null = $state(null);
 
 	let funcs: ModalityFunction[] = $state([{ modality: 'gain', expression: 'x', enabled: true }]);
+	let playhead: number | null = $state(null);
+
+	$effect(() => {
+		const active = player;
+		if (!active?.playing) {
+			playhead = null;
+			return;
+		}
+		let frame = 0;
+		const tick = () => {
+			playhead = active.playing ? active.playbackTime() : null;
+			if (active.playing) frame = requestAnimationFrame(tick);
+		};
+		tick();
+		return () => cancelAnimationFrame(frame);
+	});
 
 	onMount(() => {
 		player = new AudioPlayer(track.path);
@@ -88,17 +104,17 @@
 <div>
 	{#if gainGraph}
 		<div class="graph-wrapper">
-			<Graph graph={gainGraph} modality="gain" />
+			<Graph graph={gainGraph} modality="gain" {playhead} />
 		</div>
 	{/if}
 	{#if panGraph}
 		<div class="graph-wrapper">
-			<Graph graph={panGraph} modality="pan" />
+			<Graph graph={panGraph} modality="pan" {playhead} />
 		</div>
 	{/if}
 	{#if distortionGraph}
 		<div class="graph-wrapper">
-			<Graph graph={distortionGraph} modality="distortion" />
+			<Graph graph={distortionGraph} modality="distortion" {playhead} />
 		</div>
 	{/if}
 
