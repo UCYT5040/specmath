@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { tracks, type TrackInfo } from '$lib/tracks';
-	import TrackInfoDisplay from '$lib/components/TrackInfoDisplay.svelte';
-	import Track from '$lib/components/Track.svelte';
-	import { initCache } from '$lib/audio.svelte';
+	import { tracks, type TrackInfo } from '#lib/tracks.ts';
+	import TrackInfoDisplay from '#lib/components/TrackInfoDisplay.svelte';
+	import Track from '#lib/components/Track.svelte';
+	import { initCache } from '#lib/audio.svelte.ts';
 	import { onMount } from 'svelte';
 
 	onMount(() => {

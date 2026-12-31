@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ModalityGraph } from '$lib/audio.svelte';
+	import type { ModalityGraph } from '#lib/audio.svelte.ts';
 
 	let { graph }: { graph: ModalityGraph } = $props();
 
@@ -62,7 +62,7 @@
 		{ minZoom: 8, lines: 32 },
 		{ minZoom: 16, lines: 64 },
 		{ minZoom: 32, lines: 128 },
-		{ minZoom: 64, lines: 256 },
+		{ minZoom: 64, lines: 256 }
 	];
 
 	function draw() {
@@ -116,7 +116,7 @@
 		}
 	}
 
-    $effect(draw);
+	$effect(draw);
 </script>
 
 <canvas
@@ -127,6 +127,6 @@
 	onmouseup={() => (mouseDown = false)}
 	onmousemove={handleMouseMove}
 	onwheel={handleMouseWheel}
-    onmouseout={() => (mouseDown = false)}
-    onblur={() => (mouseDown = false)}
+	onmouseout={() => (mouseDown = false)}
+	onblur={() => (mouseDown = false)}
 ></canvas>

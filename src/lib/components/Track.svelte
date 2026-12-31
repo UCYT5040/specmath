@@ -1,12 +1,12 @@
 <script lang="ts">
-	import type { TrackInfo } from '$lib/tracks';
+	import type { TrackInfo } from '#lib/tracks.ts';
 	import {
 		AudioPlayer,
 		applyPipelineToGraph,
 		type ModalityGraph,
 		audioModalities,
 		type ModalityFunction
-	} from '$lib/audio.svelte';
+	} from '#lib/audio.svelte.ts';
 	import { onMount } from 'svelte';
 	import Graph from './Graph.svelte';
 
@@ -17,9 +17,7 @@
 	let graph: ModalityGraph | null = $state(null);
 	let errorMessage: string | null = $state(null);
 
-	let funcs: ModalityFunction[] = $state([
-		{ modality: 'gain', expression: 'x', enabled: true }
-	]);
+	let funcs: ModalityFunction[] = $state([{ modality: 'gain', expression: 'x', enabled: true }]);
 
 	onMount(() => {
 		player = new AudioPlayer(track.path);
@@ -64,7 +62,6 @@
 </script>
 
 <div>
-
 	{#if graph}
 		<div class="graph-wrapper">
 			<Graph {graph} />
@@ -82,18 +79,10 @@
 				<div class="func-row" class:func-disabled={func.enabled === false}>
 					<span class="func-index">#{i + 1}</span>
 					<label class="toggle-container" title="Enable / Disable">
-						<input
-							type="checkbox"
-							bind:checked={func.enabled}
-							onchange={updateFunctions}
-						/>
+						<input type="checkbox" bind:checked={func.enabled} onchange={updateFunctions} />
 					</label>
 
-					<select
-						class="func-select"
-						bind:value={func.modality}
-						onchange={updateFunctions}
-					>
+					<select class="func-select" bind:value={func.modality} onchange={updateFunctions}>
 						{#each audioModalities as audioModality (audioModality)}
 							<option value={audioModality}>{audioModality}</option>
 						{/each}
@@ -110,11 +99,7 @@
 						/>
 					</div>
 
-					<button
-						class="btn-delete"
-						onclick={() => removeFunction(i)}
-						title="Remove function"
-					>
+					<button class="btn-delete" onclick={() => removeFunction(i)} title="Remove function">
 						&times;
 					</button>
 				</div>
@@ -129,17 +114,10 @@
 	<div>
 		<button onclick={updateFunctions}>Update</button>
 		{#if player}
-			<button
-				onclick={() => player?.toggle(false)}
-			>
+			<button onclick={() => player?.toggle(false)}>
 				{player.playing ? 'Pause' : 'Play Processed'}
 			</button>
-			<button
-				onclick={() => player?.toggle(true)}
-			>
-				Play Original
-			</button>
+			<button onclick={() => player?.toggle(true)}> Play Original </button>
 		{/if}
 	</div>
 </div>
-

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { TrackInfo } from '$lib/tracks';
-	import { AudioPlayer } from '$lib/audio.svelte';
+	import type { TrackInfo } from '#lib/tracks.ts';
+	import { AudioPlayer } from '#lib/audio.svelte.ts';
 	import { onMount } from 'svelte';
 
 	let { track, onAdd }: { track: TrackInfo; onAdd: (trackInfo: TrackInfo) => void } = $props();
