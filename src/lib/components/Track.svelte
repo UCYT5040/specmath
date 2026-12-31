@@ -13,10 +13,12 @@
 
 	let {
 		track,
+		initialFuncs,
 		registerPlayer,
 		playlistPlayhead
 	}: {
 		track: TrackInfo;
+		initialFuncs?: ModalityFunction[];
 		registerPlayer?: (player: AudioPlayer) => (() => void) | void;
 		playlistPlayhead?: () => number | null;
 	} = $props();
@@ -28,7 +30,13 @@
 	let distortionGraph: ModalityGraph | null = $state(null);
 	let errorMessage: string | null = $state(null);
 
-	let funcs: ModalityFunction[] = $state([{ modality: 'gain', expression: 'x', enabled: true }]);
+	// Copy once. Later edits belong to this track, and a new example remounts it.
+	function startingFuncs(): ModalityFunction[] {
+		const source = initialFuncs ?? [{ modality: 'gain', expression: 'x', enabled: true }];
+		return source.map((step) => ({ ...step }));
+	}
+
+	let funcs: ModalityFunction[] = $state(startingFuncs());
 	let playhead: number | null = $state(null);
 
 	$effect(() => {
@@ -53,14 +61,25 @@
 	onMount(() => {
 		const created = new AudioPlayer(track.path, track.bpm);
 		player = created;
+		// A plain `x` stays off the processor so Play Processed still plays the file directly.
+		const identity =
+			funcs.length === 1 &&
+			funcs[0].modality === 'gain' &&
+			funcs[0].enabled !== false &&
+			funcs[0].expression.trim() === 'x';
+		if (!identity) created.setPipeline(funcs);
 		const unregister = registerPlayer?.(created);
+		let disposed = false;
 		(async () => {
-			if (player) {
-				originalGraph = await player.generateModalityGraph('gain', true);
-				refreshGraphs();
-			}
+			originalGraph = await created.generateModalityGraph('gain', true);
+			if (disposed) return;
+			refreshGraphs();
 		})();
-		return unregister;
+		return () => {
+			disposed = true;
+			created.stop();
+			unregister?.();
+		};
 	});
 
 	function addFunction() {
@@ -119,6 +138,7 @@
 </script>
 
 <div>
+	<div>{track.type} {track.song}</div>
 	{#if gainGraph}
 		<div class="graph-wrapper">
 			<Graph graph={gainGraph} modality="gain" {playhead} />

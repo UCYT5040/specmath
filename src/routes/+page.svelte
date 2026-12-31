@@ -1,17 +1,44 @@
 <script lang="ts">
 	import { tracks, type TrackInfo } from '#lib/tracks.ts';
+	import { examples } from '#lib/examples.ts';
 	import TrackInfoDisplay from '#lib/components/TrackInfoDisplay.svelte';
 	import Track from '#lib/components/Track.svelte';
-	import { AudioPlayer, initCache } from '#lib/audio.svelte.ts';
+	import { AudioPlayer, initCache, type ModalityFunction } from '#lib/audio.svelte.ts';
 	import { onMount } from 'svelte';
 
 	onMount(() => {
 		initCache();
 	});
 
-	// By path
-	let selectedTracks: TrackInfo[] = $state([]);
+	interface EditorStem {
+		id: number;
+		track: TrackInfo;
+		funcs: ModalityFunction[];
+	}
+
+	let nextEditorId = 1;
+	let editorStems: EditorStem[] = $state([]);
 	const players: AudioPlayer[] = [];
+
+	function addTrack(track: TrackInfo) {
+		editorStems.push({
+			id: nextEditorId++,
+			track,
+			funcs: [{ modality: 'gain', expression: 'x', enabled: true }]
+		});
+	}
+
+	function loadExample(event: Event) {
+		const select = event.currentTarget as HTMLSelectElement;
+		const example = examples.find((item) => item.id === select.value);
+		select.value = '';
+		if (!example) return;
+		editorStems = example.stems.map((stem) => ({
+			id: nextEditorId++,
+			track: stem.track,
+			funcs: stem.funcs.map((step) => ({ ...step }))
+		}));
+	}
 
 	function registerPlayer(player: AudioPlayer) {
 		players.push(player);
@@ -46,13 +73,19 @@
 <main class="main">
 	<section>
 		{#each tracks as track, i (i)}
-			<TrackInfoDisplay {track} onAdd={(trackInfo) => selectedTracks.push(trackInfo)} />
+			<TrackInfoDisplay {track} onAdd={addTrack} />
 		{/each}
 	</section>
 	<section>
 		<button onclick={playAll}>Play All</button>
-		{#each selectedTracks as track, i (i)}
-			<Track {track} {registerPlayer} {playlistPlayhead} />
+		<select aria-label="Examples" onchange={loadExample}>
+			<option value="">Examples</option>
+			{#each examples as example (example.id)}
+				<option value={example.id}>{example.name}</option>
+			{/each}
+		</select>
+		{#each editorStems as stem (stem.id)}
+			<Track track={stem.track} initialFuncs={stem.funcs} {registerPlayer} {playlistPlayhead} />
 		{/each}
 	</section>
 </main>
