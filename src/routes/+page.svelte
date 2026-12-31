@@ -71,7 +71,7 @@
 </script>
 
 <main class="main">
-	<section>
+	<section class="track-list">
 		{#each tracks as track, i (i)}
 			<TrackInfoDisplay {track} onAdd={addTrack} />
 		{/each}
@@ -93,5 +93,16 @@
 <style>
 	.main {
 		display: flex;
+		align-items: flex-start;
+		gap: 1.5rem;
+	}
+
+	.track-list {
+		display: grid;
+		align-content: start;
+		position: sticky;
+		top: 0;
+		max-height: calc(100vh - 16px);
+		overflow-y: auto;
 	}
 </style>

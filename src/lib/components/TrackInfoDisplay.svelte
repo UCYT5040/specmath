@@ -35,6 +35,8 @@
 <style>
 	.track-info {
 		display: flex;
+		justify-content: space-between;
+		gap: 1.5rem;
 	}
 
 	.track-details {
