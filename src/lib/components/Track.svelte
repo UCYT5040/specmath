@@ -11,7 +11,15 @@
 	import { onMount } from 'svelte';
 	import Graph from './Graph.svelte';
 
-	let { track }: { track: TrackInfo } = $props();
+	let {
+		track,
+		registerPlayer,
+		playlistPlayhead
+	}: {
+		track: TrackInfo;
+		registerPlayer?: (player: AudioPlayer) => (() => void) | void;
+		playlistPlayhead?: () => number | null;
+	} = $props();
 
 	let player: AudioPlayer | null = $state(null);
 	let originalGraph: ModalityGraph | null = $state(null);
@@ -31,7 +39,11 @@
 		}
 		let frame = 0;
 		const tick = () => {
-			playhead = active.playing ? active.playbackTime() : null;
+			if (!active.playing) {
+				playhead = null;
+			} else {
+				playhead = playlistPlayhead?.() ?? active.playbackTime();
+			}
 			if (active.playing) frame = requestAnimationFrame(tick);
 		};
 		tick();
@@ -39,13 +51,16 @@
 	});
 
 	onMount(() => {
-		player = new AudioPlayer(track.path);
+		const created = new AudioPlayer(track.path);
+		player = created;
+		const unregister = registerPlayer?.(created);
 		(async () => {
 			if (player) {
 				originalGraph = await player.generateModalityGraph('gain', true);
 				refreshGraphs();
 			}
 		})();
+		return unregister;
 	});
 
 	function addFunction() {

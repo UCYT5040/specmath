@@ -362,6 +362,12 @@ export class AudioPlayer {
 		this.startSource(source, generation, 0, offset, offset);
 	}
 
+	/** File time where the audible playback begins. */
+	playbackStart(): number | null {
+		if (!this.playing || this.scheduledSpans.length === 0) return null;
+		return this.scheduledSpans[0].fileStart;
+	}
+
 	/** Seconds into the file currently coming out of the speakers. */
 	playbackTime(): number | null {
 		if (!this.playing || this.scheduledSpans.length === 0) return null;
