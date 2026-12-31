@@ -1,4 +1,24 @@
-import { Parser } from 'expr-eval';
+import { beginRender, cancelRender } from './audio-render';
+import {
+	activeSteps,
+	audioModalities,
+	compileSampleFunction,
+	firstAudibleSample,
+	matchingPrefix,
+	stepSignature,
+	type AudioModality,
+	type ModalityFunction,
+	type SampleProcessor,
+	type StepCache
+} from './audio-process';
+
+export {
+	audioModalities,
+	compileSampleFunction,
+	type AudioModality,
+	type ModalityFunction,
+	type SampleProcessor
+};
 
 let sharedAudioContext: AudioContext | undefined = undefined;
 
@@ -35,85 +55,11 @@ export function initCache() {
 	trackCache = new TrackCache();
 }
 
-export const audioModalities = ['gain', 'pan', 'distortion'] as const;
-
-export type AudioModality = (typeof audioModalities)[number];
-
-export interface ModalityFunction {
-	modality: AudioModality;
-	expression: string;
-	enabled?: boolean;
-}
-
 export const MAX_MODALITY_GRAPH_SAMPLES = 1000;
 
 export interface ModalityGraph {
 	points: Array<[number, number]>;
 	duration: number;
-}
-
-export type BufferProcessor = (
-	input: Float32Array,
-	output: Float32Array,
-	sampleRate: number
-) => void;
-
-export type SampleProcessor = (x: number, t: number) => number;
-
-/**
- * Compiles a mathematical expression into a BufferProcessor.
- */
-export function compileExpression(exprStr: string): BufferProcessor {
-	const parser = new Parser();
-	const parsed = parser.parse(exprStr);
-	const jsFunc = parsed.toJSFunction('x,t');
-
-	// Attempt inlined tight loop compilation
-	try {
-		const transformedExpr = exprStr.replace(/\^/g, '**');
-		const mathProps = Object.getOwnPropertyNames(Math);
-		const mathHeader = mathProps.map((prop) => `const ${prop} = Math.${prop};`).join(' ');
-
-		const loopBody = `
-			${mathHeader}
-			const len = input.length;
-			const invSr = 1 / sampleRate;
-			for (let i = 0; i < len; i++) {
-				const x = input[i];
-				const t = i * invSr;
-				output[i] = ${transformedExpr};
-			}
-		`;
-
-		const compiled = new Function('input', 'output', 'sampleRate', loopBody) as BufferProcessor;
-
-		// Validation test with dummy data
-		const testIn = new Float32Array([0.5, -0.5]);
-		const testOut = new Float32Array(2);
-		compiled(testIn, testOut, 44100);
-		if (Number.isFinite(testOut[0])) {
-			return compiled;
-		}
-	} catch {
-		// Fallback to jsFunc loop if inlined compilation fails
-	}
-
-	return (input: Float32Array, output: Float32Array, sampleRate: number) => {
-		const len = input.length;
-		const invSr = 1 / sampleRate;
-		for (let i = 0; i < len; i++) {
-			output[i] = jsFunc(input[i], i * invSr);
-		}
-	};
-}
-
-/**
- * Compiles a mathematical expression into a SampleProcessor (x: number, t: number) => number.
- */
-export function compileSampleFunction(exprStr: string): SampleProcessor {
-	const parser = new Parser();
-	const parsed = parser.parse(exprStr);
-	return parsed.toJSFunction('x,t') as SampleProcessor;
 }
 
 /**
@@ -212,16 +158,54 @@ export function generateGraphFromBuffer(
 	return graph;
 }
 
+function pipelineKey(steps: ModalityFunction[]): string {
+	return JSON.stringify(steps.map((step) => [step.modality, step.expression]));
+}
+
+function copyChannels(buffer: AudioBuffer): Float32Array[] {
+	return Array.from({ length: buffer.numberOfChannels }, (_, channel) => {
+		const source = buffer.getChannelData(channel);
+		const copy = new Float32Array(source.length);
+		copy.set(source);
+		return copy;
+	});
+}
+
+function audioBufferFromChannels(
+	ctx: AudioContext,
+	channels: Float32Array[],
+	sampleRate: number,
+	from = 0
+): AudioBuffer {
+	const length = channels[0].length - from;
+	const buffer = ctx.createBuffer(channels.length, length, sampleRate);
+	for (let channel = 0; channel < channels.length; channel++) {
+		const samples = from === 0 ? channels[channel] : channels[channel].slice(from);
+		buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, channel);
+	}
+	return buffer;
+}
+
 export class AudioPlayer {
 	private path: string;
 	private ready: Promise<void> | undefined = undefined;
 	private skipSilence: boolean;
 	public playing: boolean = $state(false);
 	private calculatedBuffer: AudioBuffer | undefined = undefined;
-	private currentSource: AudioBufferSourceNode | null = null;
+	private sources: AudioBufferSourceNode[] = [];
 	private baseGraphs: Partial<Record<AudioModality, ModalityGraph>> = {};
 	private pipeline: ModalityFunction[] = [];
 	private isDirty: boolean = false;
+	private stepCaches: StepCache[] = [];
+	private originalChannels: Float32Array[] | undefined = undefined;
+	private sampleRate = 0;
+	private playGeneration = 0;
+	private jobId = 0;
+	private nextStart: number | null = null;
+	private heardAudio = false;
+	private scheduled = 0;
+	private ended = 0;
+	private renderFinished = false;
 
 	constructor(path: string, skipSilence: boolean = true) {
 		this.path = path;
@@ -241,64 +225,71 @@ export class AudioPlayer {
 	}
 
 	async play(useOriginal: boolean = false) {
+		const generation = ++this.playGeneration;
+		this.haltPlayback();
+
 		const ctx = getAudioContext();
 		if (ctx.state === 'suspended') {
 			await ctx.resume();
 		}
+		await this.load();
+		if (generation !== this.playGeneration) return;
 
-		if (!this.ready) {
-			await this.load();
-		} else {
-			await this.ready;
+		const steps = activeSteps(this.pipeline);
+		if (useOriginal || steps.length === 0) {
+			this.playBuffer(trackCache!.get(this.path), generation);
+			return;
 		}
 
-		if (!useOriginal && (this.isDirty || !this.calculatedBuffer) && this.pipeline.length > 0) {
-			await this.applyPipeline();
+		if (!this.isDirty && this.calculatedBuffer) {
+			this.playBuffer(this.calculatedBuffer, generation);
+			return;
 		}
 
-		if (this.currentSource) {
-			this.currentSource.stop();
-			this.currentSource.disconnect();
-			this.currentSource = null;
+		this.rememberOriginal();
+		const matched = matchingPrefix(steps, this.stepCaches, this.sampleRate);
+		const input = matched === 0 ? this.originalChannels! : this.stepCaches[matched - 1].channels;
+		const remaining = steps.slice(matched);
+		this.stepCaches.length = matched;
+
+		if (remaining.length === 0) {
+			this.finishFromCache(generation);
+			return;
 		}
 
-		let buffer: AudioBuffer;
-		if (useOriginal || !this.calculatedBuffer) {
-			buffer = trackCache!.get(this.path);
-		} else {
-			buffer = this.calculatedBuffer;
-		}
-
-		const source = ctx.createBufferSource();
-		source.buffer = buffer;
-
-		let startOffset = 0;
-		if (this.skipSilence) {
-			const data = buffer.getChannelData(0);
-			const sampleIndex = data.findIndex((sample) => Math.abs(sample) > 0.001);
-			if (sampleIndex !== -1) {
-				startOffset = sampleIndex / buffer.sampleRate;
-			}
-		}
-
-		source.connect(ctx.destination);
-		source.onended = () => {
-			if (this.currentSource === source) {
+		this.heardAudio = false;
+		this.nextStart = null;
+		this.scheduled = 0;
+		this.ended = 0;
+		this.renderFinished = false;
+		const playedKey = pipelineKey(steps);
+		this.jobId = beginRender(input, this.sampleRate, remaining, {
+			onChunk: (channels) => {
+				if (generation !== this.playGeneration) return;
+				this.scheduleChunk(channels, generation);
+			},
+			onDone: (intermediates) => {
+				if (generation !== this.playGeneration) return;
+				// An edit during playback keeps the running render, but must not cache it as current.
+				if (pipelineKey(activeSteps(this.pipeline)) === playedKey) {
+					this.storeRenderedSteps(remaining, intermediates);
+				}
+				this.renderFinished = true;
+				this.finishIfIdle();
+			},
+			onError: (message) => {
+				if (generation !== this.playGeneration) return;
+				console.error(message);
+				this.renderFinished = true;
+				this.haltPlayback();
 				this.playing = false;
-				this.currentSource = null;
 			}
-		};
-		source.start(0, startOffset);
-		this.currentSource = source;
-		this.playing = true;
+		});
 	}
 
-	async stop() {
-		if (this.currentSource) {
-			this.currentSource.stop();
-			this.currentSource.disconnect();
-			this.currentSource = null;
-		}
+	stop() {
+		this.playGeneration++;
+		this.haltPlayback();
 		this.playing = false;
 	}
 
@@ -306,7 +297,7 @@ export class AudioPlayer {
 		if (this.playing) {
 			this.stop();
 		} else {
-			this.play(useOriginal);
+			void this.play(useOriginal);
 		}
 	}
 
@@ -314,103 +305,115 @@ export class AudioPlayer {
 		this.calculatedBuffer = undefined;
 		this.isDirty = false;
 		this.pipeline = [];
+		this.stepCaches = [];
 	}
 
-	async applyPipeline(pipeline?: ModalityFunction[]): Promise<AudioBuffer> {
-		if (pipeline) {
-			this.pipeline = pipeline.map((item) => ({ ...item }));
+	private rememberOriginal() {
+		const buffer = trackCache!.get(this.path);
+		if (!this.originalChannels || this.sampleRate !== buffer.sampleRate) {
+			this.originalChannels = copyChannels(buffer);
+			this.sampleRate = buffer.sampleRate;
 		}
+	}
 
-		if (!this.ready) {
-			await this.load();
-		} else {
-			await this.ready;
-		}
-
-		const originalBuffer = trackCache!.get(this.path);
-		const ctx = getAudioContext();
-
-		let currentBuffer = originalBuffer;
-		const activeSteps = this.pipeline.filter(
-			(step) => step.enabled !== false && step.expression.trim().length > 0
-		);
-
-		for (const step of activeSteps) {
-			currentBuffer = this.processBufferStep(ctx, currentBuffer, step);
-		}
-
-		this.calculatedBuffer = currentBuffer;
+	private finishFromCache(generation: number) {
+		const channels = this.stepCaches[this.stepCaches.length - 1]?.channels;
+		if (!channels) return;
+		this.calculatedBuffer = audioBufferFromChannels(getAudioContext(), channels, this.sampleRate);
 		this.isDirty = false;
-		return this.calculatedBuffer;
+		this.playBuffer(this.calculatedBuffer, generation);
 	}
 
-	private processBufferStep(
-		ctx: AudioContext,
-		inBuffer: AudioBuffer,
-		step: ModalityFunction
-	): AudioBuffer {
-		const sampleRate = inBuffer.sampleRate;
-		const len = inBuffer.length;
-		const invSr = 1 / sampleRate;
-
-		switch (step.modality) {
-			case 'gain': {
-				const processor = compileExpression(step.expression);
-				const outBuffer = ctx.createBuffer(inBuffer.numberOfChannels, len, sampleRate);
-
-				for (let ch = 0; ch < inBuffer.numberOfChannels; ch++) {
-					const inData = inBuffer.getChannelData(ch);
-					const outData = outBuffer.getChannelData(ch);
-					processor(inData, outData, sampleRate);
-				}
-				return outBuffer;
-			}
-
-			case 'distortion': {
-				const sampleFn = compileSampleFunction(step.expression);
-				const outBuffer = ctx.createBuffer(inBuffer.numberOfChannels, len, sampleRate);
-
-				for (let ch = 0; ch < inBuffer.numberOfChannels; ch++) {
-					const inData = inBuffer.getChannelData(ch);
-					const outData = outBuffer.getChannelData(ch);
-					for (let i = 0; i < len; i++) {
-						const y = sampleFn(inData[i], i * invSr);
-						outData[i] = Number.isFinite(y) ? Math.tanh(y) : inData[i];
-					}
-				}
-				return outBuffer;
-			}
-
-			case 'pan': {
-				const sampleFn = compileSampleFunction(step.expression);
-				// Always produce a 2-channel stereo buffer
-				const outBuffer = ctx.createBuffer(2, len, sampleRate);
-				const outL = outBuffer.getChannelData(0);
-				const outR = outBuffer.getChannelData(1);
-
-				const isStereo = inBuffer.numberOfChannels >= 2;
-				const inL = inBuffer.getChannelData(0);
-				const inR = isStereo ? inBuffer.getChannelData(1) : inL;
-
-				for (let i = 0; i < len; i++) {
-					const t = i * invSr;
-					const xMono = isStereo ? 0.5 * (inL[i] + inR[i]) : inL[i];
-					const pRaw = sampleFn(xMono, t);
-					const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
-
-					const angle = ((p + 1) * Math.PI) / 4;
-					const gainL = Math.cos(angle);
-					const gainR = Math.sin(angle);
-
-					outL[i] = inL[i] * gainL;
-					outR[i] = inR[i] * gainR;
-				}
-				return outBuffer;
-			}
-
-			default:
-				throw new Error(`Unknown modality: ${step.modality}`);
+	private storeRenderedSteps(steps: ModalityFunction[], intermediates: Float32Array[][] | null) {
+		if (!intermediates || intermediates.length !== steps.length) return;
+		for (let i = 0; i < steps.length; i++) {
+			this.stepCaches.push({
+				signature: stepSignature(steps[i]),
+				sampleRate: this.sampleRate,
+				channels: intermediates[i]
+			});
 		}
+		const channels = intermediates[intermediates.length - 1];
+		this.calculatedBuffer = audioBufferFromChannels(getAudioContext(), channels, this.sampleRate);
+		this.isDirty = false;
+	}
+
+	private playBuffer(buffer: AudioBuffer, generation: number) {
+		this.scheduled = 0;
+		this.ended = 0;
+		this.renderFinished = true;
+		const source = getAudioContext().createBufferSource();
+		source.buffer = buffer;
+		let offset = 0;
+		if (this.skipSilence) {
+			const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) =>
+				buffer.getChannelData(channel)
+			);
+			const sample = firstAudibleSample(channels);
+			if (sample > 0) offset = sample / buffer.sampleRate;
+		}
+		this.startSource(source, generation, 0, offset);
+	}
+
+	private scheduleChunk(channels: Float32Array[], generation: number) {
+		let from = 0;
+		if (this.skipSilence && !this.heardAudio) {
+			from = firstAudibleSample(channels);
+			if (from === -1) return;
+			this.heardAudio = true;
+		}
+		const buffer = audioBufferFromChannels(getAudioContext(), channels, this.sampleRate, from);
+		const source = getAudioContext().createBufferSource();
+		source.buffer = buffer;
+		this.startSource(source, generation, getAudioContext().currentTime + 0.05);
+	}
+
+	private startSource(
+		source: AudioBufferSourceNode,
+		generation: number,
+		earliestTime: number,
+		offset = 0
+	) {
+		const ctx = getAudioContext();
+		source.connect(ctx.destination);
+		const when = this.nextStart === null ? Math.max(earliestTime, ctx.currentTime) : this.nextStart;
+		const startAt = Math.max(when, ctx.currentTime);
+		source.onended = () => {
+			if (generation !== this.playGeneration) return;
+			this.ended++;
+			this.finishIfIdle();
+		};
+		source.start(startAt, offset);
+		this.nextStart = startAt + (source.buffer?.duration ?? 0) - offset;
+		this.sources.push(source);
+		this.scheduled++;
+		this.playing = true;
+	}
+
+	private finishIfIdle() {
+		if (this.renderFinished && this.ended >= this.scheduled) {
+			this.playing = false;
+			this.sources = [];
+		}
+	}
+
+	private haltPlayback() {
+		if (this.jobId) {
+			cancelRender(this.jobId);
+			this.jobId = 0;
+		}
+		for (const source of this.sources) {
+			source.onended = null;
+			try {
+				source.stop();
+			} catch {
+				// The source never started, or it already ended.
+			}
+			source.disconnect();
+		}
+		this.sources = [];
+		this.nextStart = null;
+		this.playing = false;
 	}
 
 	async generateModalityGraph(
