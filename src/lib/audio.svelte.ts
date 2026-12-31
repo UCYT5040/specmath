@@ -2,6 +2,7 @@ import { beginRender, cancelRender } from './audio-render';
 import {
 	activeSteps,
 	audioModalities,
+	beatAt,
 	compileSampleFunction,
 	firstAudibleSample,
 	matchingPrefix,
@@ -68,14 +69,15 @@ export interface ModalityGraph {
 export function applyModalityToGraph(
 	originalGraph: ModalityGraph,
 	modality: AudioModality,
-	fn: SampleProcessor
+	fn: SampleProcessor,
+	bpm = 0
 ): ModalityGraph {
 	switch (modality) {
 		case 'gain': {
 			return {
 				duration: originalGraph.duration,
 				points: originalGraph.points.map(([t, x]) => {
-					const y = fn(x, t);
+					const y = fn(x, t, beatAt(t, bpm));
 					return [t, Number.isFinite(y) ? Math.abs(y) : 0];
 				})
 			};
@@ -84,7 +86,7 @@ export function applyModalityToGraph(
 			return {
 				duration: originalGraph.duration,
 				points: originalGraph.points.map(([t, x]) => {
-					const y = fn(x, t);
+					const y = fn(x, t, beatAt(t, bpm));
 					// Same waveshaper as playback. Non-finite results keep the source sample.
 					return [t, Number.isFinite(y) ? Math.tanh(y) : x];
 				})
@@ -94,7 +96,7 @@ export function applyModalityToGraph(
 			return {
 				duration: originalGraph.duration,
 				points: originalGraph.points.map(([t, x]) => {
-					const pRaw = fn(x, t);
+					const pRaw = fn(x, t, beatAt(t, bpm));
 					const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
 					return [t, p];
 				})
@@ -111,7 +113,8 @@ export function applyModalityToGraph(
 export function applyPipelineToGraph(
 	originalGraph: ModalityGraph,
 	pipeline: ModalityFunction[],
-	targetModality: AudioModality = 'gain'
+	targetModality: AudioModality = 'gain',
+	bpm = 0
 ): ModalityGraph {
 	let currentGraph: ModalityGraph = {
 		duration: originalGraph.duration,
@@ -123,7 +126,7 @@ export function applyPipelineToGraph(
 		if (step.modality !== targetModality) continue;
 		try {
 			const fn = compileSampleFunction(step.expression);
-			currentGraph = applyModalityToGraph(currentGraph, step.modality, fn);
+			currentGraph = applyModalityToGraph(currentGraph, step.modality, fn, bpm);
 		} catch (err) {
 			console.error(`Error applying function "${step.expression}" to graph:`, err);
 		}
@@ -213,9 +216,11 @@ export class AudioPlayer {
 	private scheduled = 0;
 	private ended = 0;
 	private renderFinished = false;
+	private bpm: number;
 
-	constructor(path: string, skipSilence: boolean = true) {
+	constructor(path: string, bpm = 0, skipSilence: boolean = true) {
 		this.path = path;
+		this.bpm = Number.isFinite(bpm) ? bpm : 0;
 		this.skipSilence = skipSilence;
 	}
 
@@ -270,7 +275,7 @@ export class AudioPlayer {
 		this.ended = 0;
 		this.renderFinished = false;
 		const playedKey = pipelineKey(steps);
-		this.jobId = beginRender(input, this.sampleRate, remaining, {
+		this.jobId = beginRender(input, this.sampleRate, remaining, this.bpm, {
 			onChunk: (channels, start) => {
 				if (generation !== this.playGeneration) return;
 				this.scheduleChunk(channels, start, generation);

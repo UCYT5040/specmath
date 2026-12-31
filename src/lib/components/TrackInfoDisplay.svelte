@@ -8,7 +8,7 @@
 	let player: AudioPlayer | null = $state(null);
 
 	onMount(() => {
-		player = new AudioPlayer(track.path);
+		player = new AudioPlayer(track.path, track.bpm);
 	});
 </script>
 

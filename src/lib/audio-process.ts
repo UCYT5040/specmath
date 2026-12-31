@@ -10,7 +10,13 @@ export interface ModalityFunction {
 	enabled?: boolean;
 }
 
-export type SampleProcessor = (x: number, t: number) => number;
+export type SampleProcessor = (x: number, t: number, b: number) => number;
+
+/** Beats elapsed at `seconds`, using the stem's BPM. Beat 0 is the start of the file. */
+export function beatAt(seconds: number, bpm: number): number {
+	if (!Number.isFinite(seconds) || !Number.isFinite(bpm)) return 0;
+	return seconds * (bpm / 60);
+}
 
 export const SILENCE_THRESHOLD = 0.001;
 
@@ -68,7 +74,11 @@ export function matchingPrefix(
 export function compileSampleFunction(exprStr: string): SampleProcessor {
 	const parser = new Parser();
 	const parsed = parser.parse(exprStr);
-	return parsed.toJSFunction('x,t') as SampleProcessor;
+	return parsed.toJSFunction('x,t,b') as SampleProcessor;
+}
+
+function beatRateLiteral(bpm: number): string {
+	return JSON.stringify(beatAt(1, bpm));
 }
 
 function jsExpr(expression: string): string {
@@ -93,8 +103,9 @@ function tryInline(body: string, channels: number): ChannelStep | null {
 	}
 }
 
-function compileGain(expression: string): ChannelStep {
+function compileGain(expression: string, bpm: number): ChannelStep {
 	const expr = jsExpr(expression);
+	const beatRate = beatRateLiteral(bpm);
 	const inlined = tryInline(
 		`
 			${MATH_HEADER}
@@ -106,6 +117,7 @@ function compileGain(expression: string): ChannelStep {
 				for (let i = 0; i < len; i++) {
 					const x = input[i];
 					const t = (startSample + i) * invSr;
+					const b = t * ${beatRate};
 					output[i] = (${expr});
 				}
 			}
@@ -115,6 +127,7 @@ function compileGain(expression: string): ChannelStep {
 	if (inlined) return inlined;
 
 	const fn = compileSampleFunction(expression);
+	const rate = beatAt(1, bpm);
 	return (inputs, outputs, sampleRate, startSample) => {
 		const len = inputs[0].length;
 		const invSr = 1 / sampleRate;
@@ -122,14 +135,16 @@ function compileGain(expression: string): ChannelStep {
 			const input = inputs[ch];
 			const output = outputs[ch];
 			for (let i = 0; i < len; i++) {
-				output[i] = fn(input[i], (startSample + i) * invSr);
+				const t = (startSample + i) * invSr;
+				output[i] = fn(input[i], t, t * rate);
 			}
 		}
 	};
 }
 
-function compileDistortion(expression: string): ChannelStep {
+function compileDistortion(expression: string, bpm: number): ChannelStep {
 	const expr = jsExpr(expression);
+	const beatRate = beatRateLiteral(bpm);
 	const inlined = tryInline(
 		`
 			${MATH_HEADER}
@@ -141,6 +156,7 @@ function compileDistortion(expression: string): ChannelStep {
 				for (let i = 0; i < len; i++) {
 					const x = input[i];
 					const t = (startSample + i) * invSr;
+					const b = t * ${beatRate};
 					const y = (${expr});
 					output[i] = Number.isFinite(y) ? Math.tanh(y) : input[i];
 				}
@@ -151,6 +167,7 @@ function compileDistortion(expression: string): ChannelStep {
 	if (inlined) return inlined;
 
 	const fn = compileSampleFunction(expression);
+	const rate = beatAt(1, bpm);
 	return (inputs, outputs, sampleRate, startSample) => {
 		const len = inputs[0].length;
 		const invSr = 1 / sampleRate;
@@ -158,15 +175,17 @@ function compileDistortion(expression: string): ChannelStep {
 			const input = inputs[ch];
 			const output = outputs[ch];
 			for (let i = 0; i < len; i++) {
-				const y = fn(input[i], (startSample + i) * invSr);
+				const t = (startSample + i) * invSr;
+				const y = fn(input[i], t, t * rate);
 				output[i] = Number.isFinite(y) ? Math.tanh(y) : input[i];
 			}
 		}
 	};
 }
 
-function compilePan(expression: string): ChannelStep {
+function compilePan(expression: string, bpm: number): ChannelStep {
 	const expr = jsExpr(expression);
+	const beatRate = beatRateLiteral(bpm);
 	const inlined = tryInline(
 		`
 			${MATH_HEADER}
@@ -179,6 +198,7 @@ function compilePan(expression: string): ChannelStep {
 			const stereo = inputs.length > 1;
 			for (let i = 0; i < len; i++) {
 				const t = (startSample + i) * invSr;
+				const b = t * ${beatRate};
 				const x = stereo ? 0.5 * (left[i] + right[i]) : left[i];
 				const pRaw = (${expr});
 				const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
@@ -192,6 +212,7 @@ function compilePan(expression: string): ChannelStep {
 	if (inlined) return inlined;
 
 	const fn = compileSampleFunction(expression);
+	const rate = beatAt(1, bpm);
 	return (inputs, outputs, sampleRate, startSample) => {
 		const len = inputs[0].length;
 		const invSr = 1 / sampleRate;
@@ -202,7 +223,7 @@ function compilePan(expression: string): ChannelStep {
 		for (let i = 0; i < len; i++) {
 			const t = (startSample + i) * invSr;
 			const x = inputs.length > 1 ? 0.5 * (left[i] + right[i]) : left[i];
-			const pRaw = fn(x, t);
+			const pRaw = fn(x, t, t * rate);
 			const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
 			const angle = ((p + 1) * Math.PI) / 4;
 			outL[i] = left[i] * Math.cos(angle);
@@ -211,15 +232,15 @@ function compilePan(expression: string): ChannelStep {
 	};
 }
 
-export function compilePipeline(steps: ModalityFunction[]): CompiledStep[] {
+export function compilePipeline(steps: ModalityFunction[], bpm = 0): CompiledStep[] {
 	return steps.map((step) => {
 		switch (step.modality) {
 			case 'gain':
-				return { run: compileGain(step.expression), outputChannels: (count) => count };
+				return { run: compileGain(step.expression, bpm), outputChannels: (count) => count };
 			case 'distortion':
-				return { run: compileDistortion(step.expression), outputChannels: (count) => count };
+				return { run: compileDistortion(step.expression, bpm), outputChannels: (count) => count };
 			case 'pan':
-				return { run: compilePan(step.expression), outputChannels: () => 2 };
+				return { run: compilePan(step.expression, bpm), outputChannels: () => 2 };
 			default:
 				throw new Error(`Unknown modality: ${step.modality}`);
 		}

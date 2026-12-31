@@ -89,6 +89,7 @@ export function beginRender(
 	channels: Float32Array[],
 	sampleRate: number,
 	pipeline: ModalityFunction[],
+	bpm: number,
 	handlers: RenderHandlers
 ): number {
 	const jobId = ++nextJobId;
@@ -111,7 +112,15 @@ export function beginRender(
 	const activeWorker = getWorker();
 
 	if (!activeWorker) {
-		void renderOnMainThread(jobId, copies, sampleRate, pipeline, firstChunkFrames, chunkFrames);
+		void renderOnMainThread(
+			jobId,
+			copies,
+			sampleRate,
+			pipeline,
+			bpm,
+			firstChunkFrames,
+			chunkFrames
+		);
 		return jobId;
 	}
 
@@ -123,6 +132,7 @@ export function beginRender(
 				channels: copies,
 				sampleRate,
 				pipeline,
+				bpm,
 				firstChunkFrames,
 				chunkFrames
 			},
@@ -150,13 +160,14 @@ async function renderOnMainThread(
 	channels: Float32Array[],
 	sampleRate: number,
 	pipeline: ModalityFunction[],
+	bpm: number,
 	firstChunkFrames: number,
 	chunkFrames: number
 ) {
 	const handlers = jobs.get(jobId);
 	if (!handlers) return;
 	try {
-		const compiled = compilePipeline(pipeline);
+		const compiled = compilePipeline(pipeline, bpm);
 		const intermediates = await renderChannelsInChunks(
 			channels,
 			sampleRate,

@@ -6,6 +6,7 @@ interface RenderRequest {
 	channels: Float32Array[];
 	sampleRate: number;
 	pipeline: ModalityFunction[];
+	bpm: number;
 	firstChunkFrames: number;
 	chunkFrames: number;
 }
@@ -34,9 +35,9 @@ scope.onmessage = (event) => {
 };
 
 async function renderJob(message: RenderRequest) {
-	const { jobId, channels, sampleRate, pipeline, firstChunkFrames, chunkFrames } = message;
+	const { jobId, channels, sampleRate, pipeline, bpm, firstChunkFrames, chunkFrames } = message;
 	try {
-		const compiled = compilePipeline(pipeline);
+		const compiled = compilePipeline(pipeline, bpm);
 		const intermediates = await renderChannelsInChunks(
 			channels,
 			sampleRate,

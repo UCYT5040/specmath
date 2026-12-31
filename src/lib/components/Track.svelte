@@ -51,7 +51,7 @@
 	});
 
 	onMount(() => {
-		const created = new AudioPlayer(track.path);
+		const created = new AudioPlayer(track.path, track.bpm);
 		player = created;
 		const unregister = registerPlayer?.(created);
 		(async () => {
@@ -91,10 +91,12 @@
 			distortionGraph = null;
 			return;
 		}
-		gainGraph = applyPipelineToGraph(originalGraph, funcs, 'gain');
-		panGraph = pipelineHas('pan') ? applyPipelineToGraph(originalGraph, funcs, 'pan') : null;
+		gainGraph = applyPipelineToGraph(originalGraph, funcs, 'gain', track.bpm);
+		panGraph = pipelineHas('pan')
+			? applyPipelineToGraph(originalGraph, funcs, 'pan', track.bpm)
+			: null;
 		distortionGraph = pipelineHas('distortion')
-			? applyPipelineToGraph(originalGraph, funcs, 'distortion')
+			? applyPipelineToGraph(originalGraph, funcs, 'distortion', track.bpm)
 			: null;
 	}
 
@@ -154,13 +156,13 @@
 					</select>
 
 					<div class="input-group">
-						<span class="input-prefix">f(x, t) =</span>
+						<span class="input-prefix">f(x, t, b) =</span>
 						<input
 							type="text"
 							class="func-input"
 							bind:value={func.expression}
 							oninput={updateFunctions}
-							placeholder="e.g. x * sin(t * 2)"
+							placeholder="e.g. x * sin(b * 2 * PI)"
 						/>
 					</div>
 
