@@ -5,6 +5,7 @@
 		applyPipelineToGraph,
 		type ModalityGraph,
 		audioModalities,
+		type AudioModality,
 		type ModalityFunction
 	} from '#lib/audio.svelte.ts';
 	import { onMount } from 'svelte';
@@ -14,7 +15,9 @@
 
 	let player: AudioPlayer | null = $state(null);
 	let originalGraph: ModalityGraph | null = $state(null);
-	let graph: ModalityGraph | null = $state(null);
+	let gainGraph: ModalityGraph | null = $state(null);
+	let panGraph: ModalityGraph | null = $state(null);
+	let distortionGraph: ModalityGraph | null = $state(null);
 	let errorMessage: string | null = $state(null);
 
 	let funcs: ModalityFunction[] = $state([{ modality: 'gain', expression: 'x', enabled: true }]);
@@ -24,7 +27,7 @@
 		(async () => {
 			if (player) {
 				originalGraph = await player.generateModalityGraph('gain', true);
-				graph = originalGraph;
+				refreshGraphs();
 			}
 		})();
 	});
@@ -43,11 +46,32 @@
 		updateFunctions();
 	}
 
+	function pipelineHas(modality: AudioModality) {
+		return funcs.some(
+			(step) =>
+				step.modality === modality && step.enabled !== false && step.expression.trim().length > 0
+		);
+	}
+
+	function refreshGraphs() {
+		if (!originalGraph) {
+			gainGraph = null;
+			panGraph = null;
+			distortionGraph = null;
+			return;
+		}
+		gainGraph = applyPipelineToGraph(originalGraph, funcs, 'gain');
+		panGraph = pipelineHas('pan') ? applyPipelineToGraph(originalGraph, funcs, 'pan') : null;
+		distortionGraph = pipelineHas('distortion')
+			? applyPipelineToGraph(originalGraph, funcs, 'distortion')
+			: null;
+	}
+
 	function updateFunctions() {
 		errorMessage = null;
 		if (player && originalGraph) {
 			try {
-				graph = applyPipelineToGraph(originalGraph, funcs);
+				refreshGraphs();
 				player.setPipeline(funcs);
 			} catch (err: unknown) {
 				if (err instanceof Error) {
@@ -62,9 +86,19 @@
 </script>
 
 <div>
-	{#if graph}
+	{#if gainGraph}
 		<div class="graph-wrapper">
-			<Graph {graph} />
+			<Graph graph={gainGraph} modality="gain" />
+		</div>
+	{/if}
+	{#if panGraph}
+		<div class="graph-wrapper">
+			<Graph graph={panGraph} modality="pan" />
+		</div>
+	{/if}
+	{#if distortionGraph}
+		<div class="graph-wrapper">
+			<Graph graph={distortionGraph} modality="distortion" />
 		</div>
 	{/if}
 

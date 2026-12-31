@@ -134,6 +134,26 @@ export function applyModalityToGraph(
 				})
 			};
 		}
+		case 'distortion': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const y = fn(x, t);
+					// Same waveshaper as playback. Non-finite results keep the source sample.
+					return [t, Number.isFinite(y) ? Math.tanh(y) : x];
+				})
+			};
+		}
+		case 'pan': {
+			return {
+				duration: originalGraph.duration,
+				points: originalGraph.points.map(([t, x]) => {
+					const pRaw = fn(x, t);
+					const p = Number.isFinite(pRaw) ? Math.max(-1, Math.min(1, pRaw)) : 0;
+					return [t, p];
+				})
+			};
+		}
 		default:
 			throw new Error(`Modality graph transformation not supported for: ${modality}`);
 	}
